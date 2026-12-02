@@ -20,6 +20,9 @@
  *    4. Impresion de resultados (legible o una linea CSV ';' con coma decimal,
  *       como los demas CSV del repositorio).
  * ========================================================================== */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #ifndef COMUN_H
 #define COMUN_H
 
@@ -175,6 +178,14 @@ static void coma_decimal(char *buf) {
     for (; *buf; buf++) if (*buf == '.') *buf = ',';
 }
 
+/* Metodo delta para Buffon con l=1, t=2; no es un limite del error observado. */
+static inline double sigma_pi(const char *programa, long long n) {
+    double varianza = !strncmp(programa, "needles", 7)
+        ? M_PI * M_PI * (M_PI - 1.0)
+        : 4.0 * M_PI - M_PI * M_PI;
+    return sqrt(varianza / (double)n);
+}
+
 static void imprimir_resultado(const char *programa, const opciones_t *op,
                                int hilos, double pi, double t) {
     double err = fabs(pi - M_PI);
@@ -192,7 +203,8 @@ static void imprimir_resultado(const char *programa, const opciones_t *op,
         printf("Hilos      : %d\n", hilos);
         printf("Muestras   : %lld\n", op->n);
         printf("PI estimado: %.10f\n", pi);
-        printf("Error abs  : %.3e   (1/sqrt(N) = %.3e)\n", err, 1.0 / sqrt((double)op->n));
+        printf("Error abs  : %.3e\n", err);
+        printf("Sigma aprox: %.3e (desviacion estandar teorica)\n", sigma_pi(programa, op->n));
         printf("Tiempo (s) : %.6f\n", t);
         printf("Muestras/s : %.3e\n", (double)op->n / t);
     }

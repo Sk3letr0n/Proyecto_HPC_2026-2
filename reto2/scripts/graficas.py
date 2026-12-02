@@ -244,7 +244,7 @@ def g7():
     # needles: pi^2 * sqrt(q(1-q)/N) con q = 1/pi (metodo delta).
     sd_d = 4 * np.sqrt((PI / 4) * (1 - PI / 4) / n)
     sd_n = PI ** 2 * np.sqrt((1 / PI) * (1 - 1 / PI) / n)
-    ax.plot(n, sd_n, ls=":", color=GRIS, lw=1.2, label="teórico needles ≈ 2.37/√N")
+    ax.plot(n, sd_n, ls=":", color=GRIS, lw=1.2, label="teórico needles ≈ 4.60/√N")
     ax.plot(n, sd_d, ls="--", color=GRIS, lw=1.2, label="teórico dartboard ≈ 1.64/√N")
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlabel("muestras N"); ax.set_ylabel("error RMS |π̂ − π| (10 semillas)")

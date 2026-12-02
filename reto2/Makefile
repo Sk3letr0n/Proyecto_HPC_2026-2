@@ -13,6 +13,8 @@
 #    perfil                                    medidor de CPU/memoria (Windows)
 # ============================================================================
 CC      := gcc
+MPICC   ?= mpicc
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L
 WARN    := -Wall -Wextra -Wpedantic -std=c11
 LDLIBS  := -lm
 BIN     := bin
@@ -27,19 +29,28 @@ FLAGS_Ofastnative := -Ofast -march=native
 
 SERIAL  := $(foreach a,$(ALGS),$(BIN)/$(a)_serial)
 OMP     := $(foreach a,$(ALGS),$(BIN)/$(a)_omp)
+MPI     := $(foreach a,$(ALGS),$(BIN)/$(a)_mpi)
 BARRIDO := $(foreach a,$(ALGS),$(foreach f,O0 O3 Ofastnative,$(BIN)/$(a)_serial_$(f)))
 OMPFAST := $(foreach a,$(ALGS),$(BIN)/$(a)_omp_Ofastnative)
 PG      := $(foreach a,$(ALGS),$(BIN)/$(a)_serial_pg)
 
-.PHONY: all clean bench perfilado graficas
+.PHONY: all clean bench perfilado graficas mpi cluster
 
 all: $(SERIAL) $(OMP) $(BARRIDO) $(OMPFAST) $(PG) $(BIN)/perfil
+
+# Linux/Open MPI: no incluye el perfilador de Windows ni los barridos OpenMP.
+mpi: $(MPI)
+
+cluster: $(SERIAL) $(MPI)
+
+$(BIN)/%_mpi: $(SRC)/%_mpi.c $(HDRS) | $(BIN)
+	$(MPICC) $(CPPFLAGS) $(FLAGS_O2) $(WARN) -o $@ $< $(LDLIBS)
 
 $(BIN):
 	mkdir -p $(BIN)
 
 $(BIN)/%_serial: $(SRC)/%_serial.c $(HDRS) | $(BIN)
-	$(CC) $(FLAGS_O2) $(WARN) -o $@ $< $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(FLAGS_O2) $(WARN) -o $@ $< $(LDLIBS)
 
 $(BIN)/%_omp: $(SRC)/%_omp.c $(HDRS) | $(BIN)
 	$(CC) $(FLAGS_O2) -fopenmp $(WARN) -o $@ $< $(LDLIBS)

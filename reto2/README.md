@@ -89,7 +89,7 @@ P(cruce) = 2l / (tπ)       con l = 1, t = 2:   P = 1/π   ⇒   π̂ = N / cruc
   `__sinl_internal` (x87, `long double`) y cuesta ~50 ns (~200 ciclos), unas 30 veces más
   que un dardo.
 - **Error:** por el método delta, σ(π̂) ≈ π²·√(q(1−q)/N) con q = 1/π, es decir,
-  **≈ 2,37/√N**. Para la misma precisión necesita (2,37/1,64)² ≈ **2,1 veces más
+  **≈ 4,60/√N**. Para la misma precisión necesita (4,59746/1,64218)² ≈ **7,84 veces más
   muestras** que Dartboard.
 - **Circularidad:** muestrear θ ~ U[0, π/2] *usa* π para calcular π. La variante optimizada
   (`rechazo`) evita π, `sin()` y `sqrt()` (ver §3.2).
@@ -339,7 +339,7 @@ máscara de CPU **del proceso** con `cmd /c start /affinity <hex>` (experimento 
 
 ![Convergencia](graficas/7_convergencia.png)
 
-El error RMS sigue las curvas teóricas **1,64/√N** (Dartboard) y **2,37/√N** (Needles) de
+El error RMS se compara con las curvas teóricas **1,64/√N** (Dartboard) y **4,60/√N** (Needles) de
 N = 10³ a 10⁹. Con 10⁹ muestras se obtienen ~4-5 cifras correctas.
 
 ### 4.7 Resultado final
@@ -462,12 +462,14 @@ coste no es el ancho de banda sino la **coherencia** entre las L1 de cada núcle
 | | Dartboard `opt` | Needles `opt` |
 |---|---:|---:|
 | ns/muestra (serial) | 1,50 | 7,10 |
-| Varianza relativa (muestras para igual error) | 1× | 2,1× |
-| **Coste para igual precisión** | **1×** | **~10×** |
+| Varianza relativa (muestras para igual desviación) | 1× | 7,84× |
+| **Coste estimado para igual precisión (serial optimizado)** | **1×** | **~37×** |
 | Speedup con 12 hilos | 5,7× | 7,7× |
 
 Needles **escala mejor**, porque es más "pesado" por muestra y deja huecos para SMT. Aun así,
-Dartboard es **~10 veces más eficiente** para obtener π con una precisión dada. Un mejor
+Dartboard tiene un costo estimado **~37 veces menor** para igual precisión con estos tiempos
+seriales del Ryzen: (7,10/1,50) × 7,84 ≈ 37,1. Es una estimación asintótica, no una medición
+directa a igual error ni un resultado de MPI en AWS. Un mejor
 speedup no implica un mejor algoritmo: el speedup se mide contra uno mismo.
 
 ---

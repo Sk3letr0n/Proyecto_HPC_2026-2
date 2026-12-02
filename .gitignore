@@ -37,3 +37,7 @@ desktop.ini
 # ---------- Salidas de experimentos ----------
 resultados/
 *.csv.tmp
+
+# Cache de los scripts de analisis y sus pruebas
+__pycache__/
+*.pyc

@@ -27,7 +27,7 @@
 >
 > La diferencia importante con Dartboard es que cada aguja necesita calcular un **seno**, que en nuestra plataforma cuesta unos 50 nanosegundos — unas 30 veces más que un dardo. Además, tiene un problema conceptual interesante: para muestrear el ángulo en [0, π/2] necesitamos conocer π, que es justamente lo que queremos calcular. Después vamos a ver cómo resolvimos eso.
 >
-> El error es 2.37/√N, un poco mayor que Dartboard: necesita unas 2.1 veces más muestras para la misma precisión.
+> La desviación estándar aproximada es 4.60/√N para nuestra geometría, con agujas de longitud 1 y líneas separadas 2: necesita unas 7.84 veces más muestras que Dartboard para la misma precisión estadística.
 
 ### Propiedades para el paralelismo (2:00 – 2:50)
 

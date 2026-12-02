@@ -1,6 +1,6 @@
 /* ============================================================================
  *  dartboard_mpi.c - PI por Monte Carlo, metodo DARTBOARD, VERSION MPI
- *  Proyecto HPC 2026-2 - Reto 2
+ *  Proyecto HPC 2026-2 - Reto 3 (reutiliza los nucleos del Reto 2)
  *
  *  Paralelizacion con MPI para un cluster de N nodos. El problema es
  *  "vergonzosamente paralelo": cada dardo es independiente de los demas.
@@ -28,7 +28,7 @@
  *             separado que el compilador puede vectorizar.
  *
  *  Compilacion:
- *    mpicc -O2 -Wall -Wextra -std=c11 -o bin/dartboard_mpi src/dartboard_mpi.c -lm
+ *    mpicc -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -std=c11 -o bin/dartboard_mpi src/dartboard_mpi.c -lm
  *
  *  Ejecucion (3 nodos, 1 proceso por nodo):
  *    mpirun -np 3 --hostfile hostfile ./bin/dartboard_mpi -n 1e9
@@ -36,6 +36,9 @@
  *  Ejecucion (3 nodos, 2 procesos por nodo = 6 procesos):
  *    mpirun -np 6 --hostfile hostfile ./bin/dartboard_mpi -n 1e9
  * ========================================================================== */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <mpi.h>
 #include "nucleos.h"
 
@@ -92,7 +95,8 @@ static void imprimir_mpi(const char *programa, const opciones_t *op,
         printf("Procesos MPI : %d\n", procesos);
         printf("Muestras     : %lld\n", op->n);
         printf("PI estimado  : %.10f\n", pi);
-        printf("Error abs    : %.3e   (1/sqrt(N) = %.3e)\n", err, 1.0 / sqrt((double)op->n));
+        printf("Error abs    : %.3e\n", err);
+        printf("Sigma aprox  : %.3e (desviacion estandar teorica)\n", sigma_pi(programa, op->n));
         printf("Tiempo (s)   : %.6f\n", t);
         printf("Muestras/s   : %.3e\n", (double)op->n / t);
     }
@@ -105,6 +109,14 @@ int main(int argc, char **argv) {
     int rank, size;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            if (rank == 0) uso(argv[0], VARIANTES, "double");
+            MPI_Finalize();
+            return 0;
+        }
+    }
 
     opciones_t op;
     if (!leer_opciones(argc, argv, &op, VARIANTES, "double")) {

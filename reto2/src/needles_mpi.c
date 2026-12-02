@@ -1,6 +1,6 @@
 /* ============================================================================
  *  needles_mpi.c - PI por Monte Carlo, metodo BUFFON'S NEEDLES, VERSION MPI
- *  Proyecto HPC 2026-2 - Reto 2
+ *  Proyecto HPC 2026-2 - Reto 3 (reutiliza los nucleos del Reto 2)
  *
  *  Paralelizacion con MPI para un cluster de N nodos.
  *  Agujas de longitud l = 1 sobre lineas separadas t = 2:
@@ -13,7 +13,8 @@
  *    4. MPI_Reduce(MPI_SUM) suma los cruces en el proceso 0.
  *    5. El proceso 0 calcula pi = N / cruces_global e imprime.
  *
- *  Comunicacion: una sola llamada colectiva al final.
+ *  Conteos: una reduccion al final. Se difunde el estado de salida fuera
+ *  del tramo medido para que cero cruces sea un error en todos los rangos.
  *
  *  Variantes (-v):
  *    sin      xoshiro256** + sin(theta): nucleo de referencia. Cada muestra
@@ -27,7 +28,7 @@
  *             (incluida sin() con -Ofast/-ffast-math si hay libmvec).
  *
  *  Compilacion:
- *    mpicc -O2 -Wall -Wextra -std=c11 -o bin/needles_mpi src/needles_mpi.c -lm
+ *    mpicc -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -std=c11 -o bin/needles_mpi src/needles_mpi.c -lm
  *
  *  Ejecucion (3 nodos, 1 proceso por nodo):
  *    mpirun -np 3 --hostfile hostfile ./bin/needles_mpi -n 1e9
@@ -35,6 +36,9 @@
  *  Ejecucion (3 nodos, 2 procesos por nodo = 6 procesos):
  *    mpirun -np 6 --hostfile hostfile ./bin/needles_mpi -n 1e9
  * ========================================================================== */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <mpi.h>
 #include "nucleos.h"
 
@@ -91,7 +95,8 @@ static void imprimir_mpi(const char *programa, const opciones_t *op,
         printf("Procesos MPI : %d\n", procesos);
         printf("Muestras     : %lld\n", op->n);
         printf("PI estimado  : %.10f\n", pi);
-        printf("Error abs    : %.3e   (1/sqrt(N) = %.3e)\n", err, 1.0 / sqrt((double)op->n));
+        printf("Error abs    : %.3e\n", err);
+        printf("Sigma aprox  : %.3e (desviacion estandar teorica)\n", sigma_pi(programa, op->n));
         printf("Tiempo (s)   : %.6f\n", t);
         printf("Muestras/s   : %.3e\n", (double)op->n / t);
     }
@@ -104,6 +109,14 @@ int main(int argc, char **argv) {
     int rank, size;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            if (rank == 0) uso(argv[0], VARIANTES, "sin");
+            MPI_Finalize();
+            return 0;
+        }
+    }
 
     opciones_t op;
     if (!leer_opciones(argc, argv, &op, VARIANTES, "sin")) {
@@ -135,11 +148,16 @@ int main(int argc, char **argv) {
 
     double t = MPI_Wtime() - t0;
 
+    int estado = rank == 0 && global_cruces == 0;
+    MPI_Bcast(&estado, 1, MPI_INT, 0, MPI_COMM_WORLD);
     if (rank == 0) {
-        double pi = global_cruces > 0 ? (double)op.n / (double)global_cruces : 0.0;
-        imprimir_mpi("needles_mpi", &op, size, pi, t);
+        if (estado)
+            fprintf(stderr, "Error: cero cruces; no se puede estimar PI. Aumente -n.\n");
+        else
+            imprimir_mpi("needles_mpi", &op, size,
+                         (double)op.n / (double)global_cruces, t);
     }
 
     MPI_Finalize();
-    return 0;
+    return estado;
 }

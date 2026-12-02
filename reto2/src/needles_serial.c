@@ -99,7 +99,11 @@ int main(int argc, char **argv) {
     long long cruces = f(op.n, op.semilla);
     double t = reloj_segundos() - t0;
 
-    double pi = cruces > 0 ? (double)op.n / (double)cruces : 0.0;
+    if (cruces == 0) {
+        fprintf(stderr, "Error: cero cruces; no se puede estimar PI. Aumente -n.\n");
+        return 1;
+    }
+    double pi = (double)op.n / (double)cruces;
     imprimir_resultado("needles_serial", &op, 1, pi, t);
     return 0;
 }
