@@ -30,8 +30,8 @@ Los comandos siguientes se ejecutan con el usuario `cluster`. Se presupone SSH c
 Si tienes acceso SSH desde tu equipo, desde la raíz del repositorio en PowerShell, sustituye `IP_HEAD` por el destino real:
 
 ```powershell
-ssh cluster@IP_HEAD 'mkdir -p ~/montecarlo'
-scp -r .\reto2\src .\reto2\scripts .\reto2\Makefile cluster@IP_HEAD:montecarlo/
+ssh cluster@3.231.206.24 'mkdir -p ~/montecarlo'
+scp -r .\reto2\src .\reto2\scripts .\reto2\Makefile cluster@3.231.206.24:montecarlo/
 ```
 
 En head, coloca `src/`, `scripts/` y `Makefile` directamente dentro de `~/montecarlo`. Evita editar a mano copias distintas. Los scripts no necesitan permisos de ejecución si se invocan mediante `bash` o `python3`.

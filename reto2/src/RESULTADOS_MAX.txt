@@ -1,0 +1,122 @@
+==============================================================
+ INFORME RETO 3 - MONTE CARLO PI CON MPI
+==============================================================
+Fecha (UTC)   : 2026-12-02T17:26:02Z
+Lanzado desde : head
+Nodos (slots) : head:1,wn1:1,wn2:1,wn3:1   (4 nodos)
+Secciones     : 1,2,3,4
+Binarios      : ./bin/dartboard_mpi_n  ./bin/needles_mpi_n
+
+FALTA el binario ./bin/dartboard_mpi_n. Compila en head con:
+  mpicc -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -std=c11 -o ./bin/dartboard_                                                                                                 mpi_n src/dartboard_mpi.c -lm
+cluster@head:~/montecarlo/src$ rm benchmark_scr-sh
+rm: cannot remove 'benchmark_scr-sh': No such file or directory
+cluster@head:~/montecarlo/src$ rm benchmark_scr.sh
+cluster@head:~/montecarlo/src$ nano benchmark_scr.sh
+cluster@head:~/montecarlo/src$ ./benchmark_scr.sh
+-bash: ./benchmark_scr.sh: Permission denied
+cluster@head:~/montecarlo/src$ chmod +x ~/montecarlo/src/benchmark_scr.sh                                                                                                        cluster@head:~/montecarlo/src$ ./benchmark_scr.sh
+
+==============================================================
+ INFORME RETO 3 - MONTE CARLO PI CON MPI
+==============================================================
+Fecha (UTC)   : 2026-12-02T17:27:15Z
+Lanzado desde : head
+Nodos (slots) : head:1,wn1:1,wn2:1,wn3:1   (4 nodos)
+Secciones     : 1,2,3,4
+Binarios      : /home/cluster/montecarlo/bin/dartboard_mpi_n  /home/cluster/mont                                                                                                 ecarlo/bin/needles_mpi_n
+Fuentes       : /home/cluster/montecarlo/src
+
+==============================================================
+ 1. ENTORNO DE EJECUCION
+==============================================================
+
+--- Mapa de procesos (evidencia de ejecucion multinodo) ---
+Comando: mpirun -np 4 --host head:1,wn1:1,wn2:1,wn3:1 --map-by ppr:1:node --bind                                                                                                 -to core hostname
+  FALLO el mapa de procesos; continuo con el resto del informe.
+
+--- Identidad de los binarios medidos (SHA-256) ---
+bec063901958cd6a5aedc1e012186baaf60c264c29c53a4429325b601b95c340  /home/cluster/                                                                                                 montecarlo/bin/dartboard_mpi_n
+58d589dc4df1863ea458089fc59dced2beb2016f7cc1608eed5043237ee11dfc  /home/cluster/                                                                                                 montecarlo/bin/needles_mpi_n
+
+--- Versiones en el nodo lanzador ---
+  mpirun : HYDRA build details:
+  mpicc  : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  gcc    : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  kernel : Linux 7.0.0-1018-aws x86_64
+
+--- Inventario por nodo (CPU, RAM, compilador, MPI) ---
+
+  [head]
+    hostname   : head
+    kernel     : Linux 7.0.0-1018-aws
+    modelo CPU : Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+    CPU(s)     : 2 vCPU, 1 nucleo(s)/socket, 2 hilo(s)/nucleo
+    MHz        :
+    RAM        : 908Mi
+    gcc        : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+    steal time : 0 % (vmstat, 0 = sin vecino ruidoso)
+    tipo EC2   :
+    id EC2     :
+
+  [wn1]
+    hostname   : wn1
+    kernel     : Linux 7.0.0-1018-aws
+    modelo CPU : Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+    CPU(s)     : 2 vCPU, 1 nucleo(s)/socket, 2 hilo(s)/nucleo
+    MHz        :
+    RAM        : 908Mi
+    gcc        : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+    steal time : 0 % (vmstat, 0 = sin vecino ruidoso)
+    tipo EC2   :
+    id EC2     :
+
+  [wn2]
+    hostname   : wn2
+    kernel     : Linux 7.0.0-1018-aws
+    modelo CPU : Intel(R) Xeon(R) Platinum 8175M CPU @ 2.50GHz
+    CPU(s)     : 2 vCPU, 1 nucleo(s)/socket, 2 hilo(s)/nucleo
+    MHz        :
+    RAM        : 908Mi
+    gcc        : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+    steal time : 0 % (vmstat, 0 = sin vecino ruidoso)
+    tipo EC2   :
+    id EC2     :
+
+  [wn3]
+    hostname   : wn3
+    kernel     : Linux 7.0.0-1014-aws
+    modelo CPU : Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz
+    CPU(s)     : 2 vCPU, 1 nucleo(s)/socket, 2 hilo(s)/nucleo
+    MHz        :
+    RAM        : 908Mi
+    gcc        : gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+    steal time : 0 % (vmstat, 0 = sin vecino ruidoso)
+    tipo EC2   :
+    id EC2     :
+
+  NOTA: si el tipo EC2 es t2/t3 (instancias rafaga), registra tambien
+  CPUCreditBalance antes y despues desde la consola de CloudWatch. El
+  agotamiento de creditos en UN solo nodo hunde el speedup, porque el
+  tiempo paralelo es el MAXIMO entre rangos.
+
+==============================================================
+ 2. VALIDACION DE CORRECCION Y ROBUSTEZ
+==============================================================
+
+--- a) Reparto con residuo: N no divisible por P ---
+   Los 8 tamanos del barrido son multiplos de 4, asi que la rama
+   n_local = N/P + (rank < N%P) nunca se ejercita. N=1000003 si la usa.
+ERROR ejecutando dartboard_mpi_n con P=4 N=1000003
+[proxy:0@head] get_hw_obj_list (lib/tools/topo/hwloc/topo_hwloc.c:377): unrecognized directive "ppr:1:node"
+[proxy:0@head] handle_bitmap_binding (lib/tools/topo/hwloc/topo_hwloc.c:418): error finding map objects
+[proxy:0@head] HYDT_topo_hwloc_init (lib/tools/topo/hwloc/topo_hwloc.c:638): error binding with bind "core" and map "ppr:1:node"
+[proxy:0@head] HYDT_topo_set (lib/tools/topo/topo.c:76): unable to initialize hwloc
+[proxy:0@head] handle_launch_procs (proxy/pmip_cb.c:581): unable to set process topology
+[proxy:0@head] HYD_pmcd_pmip_control_cmd_cb (proxy/pmip_cb.c:498): launch_procs returned error
+[proxy:0@head] HYDT_dmxu_poll_wait_for_event (lib/tools/demux/demux_poll.c:76): callback returned error status
+[proxy:0@head] main (proxy/pmip.c:122): demux engine error waiting for event
+[mpiexec@head] control_cb (mpiexec/pmiserv_cb.c:280): assert (!closed) failed
+[mpiexec@head] HYDT_dmxu_poll_wait_for_event (lib/tools/demux/demux_poll.c:76): callback returned error status
+[mpiexec@head] HYD_pmci_wait_for_completion (mpiexec/pmiserv_pmci.c:180): error waiting for event
+[mpiexec@head] main (mpiexec/mpiexec.c:260): process manager error waiting for completion
