@@ -77,18 +77,39 @@ static long long contar_bloques(long long n, uint64_t semilla, int rank) {
 }
 
 /* ---- Impresion adaptada a MPI ------------------------------------------- */
-
+/*
+ *  Descomposicion del tiempo de pared que observa la raiz:
+ *
+ *      t  =  t_med             trabajo util (media del computo por rango)
+ *         + (t_max - t_med)    DESBALANCEO: lo que esperan los rangos rapidos
+ *         + (t - t_max)        SINCRONIZACION: barrera inicial + reducciones
+ *
+ *  Los tres sumandos son exclusivos y suman t, asi que sus porcentajes dan
+ *  100 %. Con P=1 los tres tiempos por rango coinciden y el desbalanceo es
+ *  cero por definicion, lo que sirve de comprobacion de cordura.
+ *
+ *  Antes solo se imprimia t, que es el MAXIMO entre rangos mas la reduccion:
+ *  un unico numero con los tres efectos fusionados. Medirlos por separado es
+ *  lo que convierte "el resto sera desbalanceo" en un dato.
+ */
 static void imprimir_mpi(const char *programa, const opciones_t *op,
-                         int procesos, double pi, double t) {
+                         int procesos, double pi, double t,
+                         double t_max, double t_min, double t_med) {
     double err = fabs(pi - M_PI);
     if (op->csv) {
-        char spi[32], serr[32], st[32];
-        snprintf(spi, sizeof spi, "%.10f", pi);
-        snprintf(serr, sizeof serr, "%.3e", err);
-        snprintf(st, sizeof st, "%.6f", t);
+        char spi[32], serr[32], st[32], sx[32], sn[32], sm[32];
+        snprintf(spi,  sizeof spi,  "%.10f", pi);
+        snprintf(serr, sizeof serr, "%.3e",  err);
+        snprintf(st,   sizeof st,   "%.6f",  t);
+        snprintf(sx,   sizeof sx,   "%.6f",  t_max);
+        snprintf(sn,   sizeof sn,   "%.6f",  t_min);
+        snprintf(sm,   sizeof sm,   "%.6f",  t_med);
         coma_decimal(spi); coma_decimal(serr); coma_decimal(st);
-        printf("%s;%s;%d;%lld;%s;%s;%s\n", programa, op->variante, procesos,
-               op->n, spi, serr, st);
+        coma_decimal(sx);  coma_decimal(sn);  coma_decimal(sm);
+        /* 10 campos: los 7 historicos sin cambios, mas t_max, t_min, t_med.
+         * El prefijo se mantiene para que lo viejo siga leyendose igual. */
+        printf("%s;%s;%d;%lld;%s;%s;%s;%s;%s;%s\n", programa, op->variante,
+               procesos, op->n, spi, serr, st, sx, sn, sm);
     } else {
         printf("Programa     : %s\n", programa);
         printf("Variante     : %s\n", op->variante);
@@ -99,6 +120,19 @@ static void imprimir_mpi(const char *programa, const opciones_t *op,
         printf("Sigma aprox  : %.3e (desviacion estandar teorica)\n", sigma_pi(programa, op->n));
         printf("Tiempo (s)   : %.6f\n", t);
         printf("Muestras/s   : %.3e\n", (double)op->n / t);
+        printf("Computo max  : %.6f s  (rango mas lento)\n", t_max);
+        printf("Computo min  : %.6f s  (rango mas rapido)\n", t_min);
+        printf("Computo medio: %.6f s\n", t_med);
+        if (t > 0.0) {
+            printf("Trabajo util : %6.2f %%\n", 100.0 * t_med / t);
+            printf("Desbalanceo  : %6.2f %%  (t_max - t_med)\n",
+                   100.0 * (t_max - t_med) / t);
+            printf("Sincronizac. : %6.2f %%  (t - t_max: barrera + reducciones)\n",
+                   100.0 * (t - t_max) / t);
+        }
+        if (t_max > 0.0)
+            printf("Dispersion   : %6.2f %%  ((t_max - t_min)/t_max entre rangos)\n",
+                   100.0 * (t_max - t_min) / t_max);
     }
 }
 
@@ -140,7 +174,11 @@ int main(int argc, char **argv) {
     MPI_Barrier(MPI_COMM_WORLD);
     double t0 = MPI_Wtime();
 
+    /* Cronometro propio de ESTE rango, solo alrededor del computo. Es lo que
+     * permite separar luego trabajo util, desbalanceo y sincronizacion. */
+    double c0 = MPI_Wtime();
     long long local_dentro = f(n_local, op.semilla, rank);
+    double t_local = MPI_Wtime() - c0;
 
     long long global_dentro = 0;
     MPI_Reduce(&local_dentro, &global_dentro, 1, MPI_LONG_LONG, MPI_SUM,
@@ -148,9 +186,18 @@ int main(int argc, char **argv) {
 
     double t = MPI_Wtime() - t0;
 
+    /* Las tres reducciones de tiempos van FUERA del cronometro principal: son
+     * 8 bytes cada una (del orden de microsegundos) y no deben contaminar el
+     * tiempo que se reporta. Las llaman TODOS los rangos, son colectivas. */
+    double t_max = 0.0, t_min = 0.0, t_sum = 0.0;
+    MPI_Reduce(&t_local, &t_max, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    MPI_Reduce(&t_local, &t_min, 1, MPI_DOUBLE, MPI_MIN, 0, MPI_COMM_WORLD);
+    MPI_Reduce(&t_local, &t_sum, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+
     if (rank == 0)
         imprimir_mpi("dartboard_mpi", &op, size,
-                     4.0 * (double)global_dentro / (double)op.n, t);
+                     4.0 * (double)global_dentro / (double)op.n, t,
+                     t_max, t_min, t_sum / size);
 
     MPI_Finalize();
     return 0;

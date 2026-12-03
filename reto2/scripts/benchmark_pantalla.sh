@@ -20,6 +20,13 @@
 #      3  BARRIDO N   tiempo vs N con P=4  + medianas, error/sigma y ajuste T=a+bN
 #      4  ESCALADO    tiempo vs P (escalado fuerte) + SPEEDUP y EFICIENCIA
 #
+#  Las secciones 3 y 4 descomponen el tiempo en trabajo util, DESBALANCEO y
+#  SINCRONIZACION cuando los binarios estan instrumentados: los fuentes
+#  cronometran cada rango por separado y reducen con MPI_MAX, MPI_MIN y
+#  MPI_SUM, de modo que la causa del desempeno se MIDE y no se infiere por
+#  eliminacion. Esos binarios imprimen 10 campos CSV en vez de 7; el script
+#  acepta los dos formatos y con 7 avisa de que falta la descomposicion.
+#
 #  Variables de entorno (todas opcionales):
 #      BIN=...              carpeta de los binarios (se autodetecta)
 #      SUF=_n               sufijo de los binarios (se autodetecta con y sin él)
@@ -214,12 +221,22 @@ case $IMPL in
     *)       ORDEN=(mpich mpich_sinbind openmpi openmpi_sinbind mpich_f simple simple_omp ninguno) ;;
 esac
 
-elegir_estilo() {  # $1 = P ; memoriza el estilo que funciona para cada ppn
-    local p=$1 ppn e
+# Memoria del estilo que funciona, UNA vez por ppn.
+#
+# El cache NO puede ser una variable de shell: elegir_estilo se invoca siempre
+# dentro de $(...), es decir en un subshell, y toda asignacion se pierde al
+# volver. Con la version anterior probar_estilo se relanzaba en CADA medicion:
+# con PLIST="1 2 3 4", REPS_P=5 y 2 programas son cientos de mpirun de sobra.
+# El cache va a disco, que si sobrevive al subshell.
+elegir_estilo() {  # $1 = P
+    local p=$1 ppn e cache
     ppn=$(ppn_para "$p")
-    if [[ -n "${ESTILO_DE[$ppn]:-}" ]]; then printf '%s' "${ESTILO_DE[$ppn]}"; return 0; fi
+    cache="$TRABAJO/estilo.$ppn"
+    if [[ -s "$cache" ]]; then cat -- "$cache"; return 0; fi
     for e in "${ORDEN[@]}"; do
-        if probar_estilo "$e" "$p"; then ESTILO_DE[$ppn]=$e; printf '%s' "$e"; return 0; fi
+        if probar_estilo "$e" "$p"; then
+            printf '%s' "$e" > "$cache"; printf '%s' "$e"; return 0
+        fi
     done
     printf '\nNinguna combinacion de banderas de colocacion funciona para P=%d.\n' "$p" >&2
     printf 'Implementacion detectada: %s (%s)\n' "$IMPL_MPI" "$IMPL" >&2
@@ -231,25 +248,79 @@ elegir_estilo() {  # $1 = P ; memoriza el estilo que funciona para cada ppn
 }
 
 # medir PROGRAMA VARIANTE N P SEMILLA -> "PI ERROR TIEMPO" (punto decimal)
+#
+# La fila CSV se identifica por su ESTRUCTURA, nunca por el nombre del binario.
+# Tres fallos reales del cluster lo exigen:
+#   1. El archivo puede llamarse dartboard_mpi_n, pero el programa imprime su
+#      nombre INTERNO dartboard_mpi, fijo en el fuente. Comparar el campo 1
+#      contra el nombre del archivo aborta en la PRIMERA medicion (seccion 2a).
+#   2. Un binario desactualizado puede imprimir desde todos los rangos y no
+#      solo desde el 0: llegan P filas y exigir exactamente una aborta.
+#   3. mpirun, el hipervisor o el shell pueden colar avisos en stdout/stderr.
+# Se acepta la fila de 7 campos cuyos campos 2, 3 y 4 son la variante, el P y
+# el N pedidos. Varias filas identicas se deduplican; si solo difieren en el
+# tiempo se toma el MAXIMO, que es el coste real del paso paralelo porque lo
+# fija el rango mas lento. Si difieren en pi, la salida es ambigua y se aborta.
 medir() {
-    local prog=$1 var=$2 n=$3 p=$4 sem=$5 salida linea est logico
-    # El binario puede llamarse dartboard_mpi_n, pero el programa imprime su
-    # nombre INTERNO (dartboard_mpi), fijo en el fuente. Se aceptan los dos.
-    logico=$(printf '%s' "$prog" | sed 's/_mpi.*$/_mpi/')
+    local prog=$1 var=$2 n=$3 p=$4 sem=$5 salida est linea nfilas pi err t
+    local -a cmd
     est=$(elegir_estilo "$p")
-    if ! salida=$("$LANZADOR" -np "$p" $(banderas "$est" "$p") $MPI_EXTRA \
-            "$BIN/$prog" -n "$n" -s "$sem" -v "$var" -c 2>&1); then
-        printf 'ERROR ejecutando %s con P=%s N=%s\n%s\n' "$prog" "$p" "$n" "$salida" >&2
+    cmd=("$LANZADOR" -np "$p" $(banderas "$est" "$p") $MPI_EXTRA
+         "$BIN/$prog" -n "$n" -s "$sem" -v "$var" -c)
+    if ! salida=$("${cmd[@]}" 2>&1); then
+        printf '\nERROR ejecutando %s con P=%s N=%s\n  %s\n%s\n' \
+            "$prog" "$p" "$n" "${cmd[*]}" "$salida" >&2
         exit 1
     fi
-    linea=$(printf '%s\n' "$salida" | awk -F';' -v q="$prog" -v ql="$logico" \
-        '($1==q || $1==ql) && NF==7')
-    [[ -n "$linea" && "$linea" != *$'\n'* ]] \
-        || { printf 'Salida inesperada de %s:\n%s\n' "$prog" "$salida" >&2; exit 1; }
-    IFS=';' read -r _ v np nm pi err t <<< "$linea"
-    [[ "$v" == "$var" && "$np" == "$p" && "$nm" == "$n" ]] \
-        || { printf 'Fila incoherente (se pidio P=%s N=%s): %s\n' "$p" "$n" "$linea" >&2; exit 1; }
-    printf '%s %s %s\n' "${pi//,/.}" "${err//,/.}" "${t//,/.}"
+
+    nfilas=$(printf '%s\n' "$salida" | awk -F';' -v v="$var" -v p="$p" -v n="$n" \
+        '(NF==7 || NF==10) && $2==v && $3+0==p+0 && $4+0==n+0' | wc -l)
+
+    if (( nfilas == 0 )); then
+        printf '\nNo hay ninguna fila CSV valida de %s (P=%s N=%s variante=%s).\n' \
+            "$prog" "$p" "$n" "$var" >&2
+        printf 'Comando:\n  %s\n' "${cmd[*]}" >&2
+        printf 'Salida recibida, campo a campo:\n' >&2
+        printf '%s\n' "$salida" | awk -F';' \
+            '{printf "  [%d] NF=%d  c1=%s  c2=%s  c3=%s  c4=%s\n", NR, NF, $1, $2, $3, $4}' >&2
+        printf 'Esperaba NF=7 (binario antiguo) o NF=10 (instrumentado) con\nc2=%s  c3=%s  c4=%s.\n' "$var" "$p" "$n" >&2
+        printf 'Si NF no es 7 ni 10, el binario de este nodo no corresponde al\n' >&2
+        printf 'repositorio: recompilalo y reparte la copia a los %d nodos.\n' "$NNODOS" >&2
+        exit 1
+    fi
+
+    if (( nfilas > 1 )) && [[ ! -e "$TRABAJO/aviso_filas" ]]; then
+        : > "$TRABAJO/aviso_filas"
+        printf '\nAVISO: %s devolvio %s filas CSV para UNA sola medicion.\n' "$prog" "$nfilas" >&2
+        printf '  El fuente del repositorio solo imprime desde el rango 0, asi que el\n' >&2
+        printf '  binario de este nodo esta desactualizado. Se toma el tiempo MAXIMO\n' >&2
+        printf '  entre filas (el del rango mas lento) y se continua. Este aviso sale\n' >&2
+        printf '  una sola vez, pero conviene recompilar antes de dar datos por buenos.\n' >&2
+    fi
+
+    linea=$(printf '%s\n' "$salida" | awk -F';' -v v="$var" -v p="$p" -v n="$n" '
+        (NF==7 || NF==10) && $2==v && $3+0==p+0 && $4+0==n+0 {
+            k = $5 ";" $6
+            t = $7; gsub(/,/, ".", t)
+            if (!(k in tmax) || t+0 > tmax[k]) { tmax[k] = t+0; fila[k] = $0 }
+        }
+        END {
+            d = 0; for (k in fila) d++
+            if (d != 1) exit 3
+            for (k in fila) print fila[k]
+        }') || {
+        printf '\nSalida ambigua de %s (P=%s N=%s): varias filas con pi distinto.\n' \
+            "$prog" "$p" "$n" >&2
+        printf '%s\n' "$salida" >&2
+        exit 1
+    }
+
+    IFS=';' read -r _ _ _ _ pi err t tmax tmin tmed <<< "$linea"
+    # Un binario sin instrumentar (7 campos) deja los tres ultimos vacios:
+    # se devuelve '-' para que quien llame sepa que no hay descomposicion.
+    # Normaliza a punto decimal y marca con '-' lo que el binario no dio.
+    tmax=${tmax//,/.}; tmin=${tmin//,/.}; tmed=${tmed//,/.}
+    printf '%s %s %s %s %s %s\n' "${pi//,/.}" "${err//,/.}" "${t//,/.}" "${tmax:--}" "${tmin:--}" "${tmed:--}"
 }
 
 mediana() { printf '%s\n' "$@" | sort -g | awk '{v[NR]=$1} END{print (NR%2)?v[(NR+1)/2]:(v[NR/2]+v[NR/2+1])/2}'; }
@@ -326,14 +397,16 @@ printf '    tipo EC2   : %s\n' "$(meta instance-type || echo n/d)"
 printf '    id EC2     : %s\n' "$(meta instance-id || echo n/d)"
 printf '    zona EC2   : %s\n' "$(meta placement/availability-zone || echo n/d)"
 printf 'MODELO=%s\n' "$(dato 'Model name')"
+printf 'KERNEL=%s\n' "$(uname -sr)"
 REMOTO
-: > "$TRABAJO/modelos.txt"
+: > "$TRABAJO/modelos.txt"; : > "$TRABAJO/kernels.txt"
 for h in "${HOSTS[@]}"; do
     printf '\n  [%s]\n' "$h"
     if ssh -o BatchMode=yes -o ConnectTimeout=8 "$h" bash -s < "$TRABAJO/inventario.sh" \
             > "$TRABAJO/inv.$h" 2>/dev/null; then
-        grep -v '^MODELO=' "$TRABAJO/inv.$h"
+        grep -vE '^(MODELO|KERNEL)=' "$TRABAJO/inv.$h"
         sed -n 's/^MODELO=//p' "$TRABAJO/inv.$h" >> "$TRABAJO/modelos.txt"
+        sed -n 's/^KERNEL=//p' "$TRABAJO/inv.$h" >> "$TRABAJO/kernels.txt"
     else
         echo '    (sin acceso SSH a este nodo)'
     fi
@@ -350,7 +423,26 @@ if [[ -s "$TRABAJO/modelos.txt" ]]; then
         echo '  comunicacion. Es una causa REAL de speedup sublineal: menciónala en el'
         echo '  documento y, como trabajo futuro, un reparto ponderado por rendimiento.'
     else
-        echo '  Cluster homogeneo: el reparto estatico e igual es la decision correcta.'
+        echo '  CPU homogenea: el reparto estatico e igual es la decision correcta.'
+    fi
+
+    # El veredicto de arriba solo mira el MODELO DE CPU. Un kernel distinto
+    # entre nodos cambia las mitigaciones de Spectre/Meltdown y el
+    # planificador, y puede costar puntos de eficiencia sin que la CPU
+    # difiera. Hay que verlo antes de atribuir la perdida a la red o a los
+    # creditos de CPU.
+    if [[ -s "$TRABAJO/kernels.txt" ]]; then
+        NKER=$(sort -u "$TRABAJO/kernels.txt" | grep -c . || true)
+        sort "$TRABAJO/kernels.txt" | uniq -c \
+            | awk '{c=$1; $1=""; printf "  %d nodo(s): kernel %s\n", c, substr($0,2)}'
+        if (( NKER > 1 )); then
+            echo '  ATENCION: los nodos NO comparten version de kernel. No invalida la'
+            echo '  medicion, pero es una asimetria real del cluster: registrala en el'
+            echo '  documento y, si la eficiencia sale baja, descartala primero'
+            echo '  igualando los kernels (apt full-upgrade y reinicio en todos).'
+        else
+            echo '  Kernel identico en todos los nodos.'
+        fi
     fi
 fi
 echo
@@ -439,28 +531,47 @@ for prog_var in "$PROG_DART double" "$PROG_NEED sin"; do
     printf '\n##############################################\n PROGRAMA: %s\n VARIANTE: %s\n##############################################\n' "$PROG" "$VAR"
     printf '\n%-12s %-8s %-15s %-15s %-15s\n' MUESTRAS REP. PI ERROR 'TIEMPO(s)'
     for N in "${MUESTRAS[@]}"; do
-        TS=(); ES=()
+        TS=(); ES=(); XS=(); MS=()
         for REP in $(seq 1 "$REPS_N"); do
-            read -r PI ERR T <<< "$(medir "$PROG" "$VAR" "$N" 4 $((SEMILLA_BASE+REP)))"
+            read -r PI ERR T TMAX TMIN TMED <<< "$(medir "$PROG" "$VAR" "$N" 4 $((SEMILLA_BASE+REP)))"
             printf '%-12s %-8s %-15s %-15s %-15s\n' "$N" "$REP" "${PI//./,}" "${ERR//./,}" "${T//./,}"
             TS+=("$T"); ES+=("$ERR")
+            [[ "$TMAX" != - ]] && XS+=("$TMAX")
+            [[ "$TMED" != - ]] && MS+=("$TMED")
         done
         MED=$(mediana "${TS[@]}")
         MIN=$(printf '%s\n' "${TS[@]}" | sort -g | head -1)
         MAX=$(printf '%s\n' "${TS[@]}" | sort -g | tail -1)
         EMED=$(printf '%s\n' "${ES[@]}" | awk '{s+=$1} END{printf "%.6e", s/NR}')
-        printf '%s %s %s %s %s\n' "$N" "$MED" "$MIN" "$MAX" "$EMED" >> "$TRABAJO/fit.$PROG"
+        # Medianas de los tiempos por rango; '-' si el binario no los da.
+        MEDX='-'; MEDM='-'
+        (( ${#XS[@]} )) && MEDX=$(mediana "${XS[@]}")
+        (( ${#MS[@]} )) && MEDM=$(mediana "${MS[@]}")
+        printf '%s %s %s %s %s %s %s\n' "$N" "$MED" "$MIN" "$MAX" "$EMED" "$MEDX" "$MEDM" \
+            >> "$TRABAJO/fit.$PROG"
         echo '------------------------------------------------'
     done
 
     sub "Resumen y ajuste: $PROG"
-    awk -v p="$PROG" '
+    awk -v p="$PROG" -v af="$TRABAJO/a.$PROG" '
     BEGIN{ pi=atan2(0,-1); P=4
-           printf "%-12s %-11s %-11s %-9s %-13s %-11s\n", "N","MEDIANA(s)","DISPERS.%","Mmues/s","ns/mues/proc","err/sigma"
+           printf "%-12s %-11s %-11s %-9s %-13s %-11s %-8s %-9s %-8s\n", \
+                  "N","MEDIANA(s)","DISPERS.%","Mmues/s","ns/mues/proc","err/sigma", \
+                  "UTIL.%","DESBAL.%","SINCR.%"
            var = (p ~ /needles/) ? pi*pi*(pi-1) : 4*pi-pi*pi }
-    { n=$1; med=$2; mn=$3; mx=$4; em=$5
+    { n=$1; med=$2; mn=$3; mx=$4; em=$5; tx=$6; tm=$7
       sig=sqrt(var/n)
-      printf "%-12d %-11.6f %-11.1f %-9.1f %-13.2f %-11.2f\n", n, med, 100*(mx-mn)/mn, n/med/1e6, med/(n/P)*1e9, em/sig
+      printf "%-12d %-11.6f %-11.1f %-9.1f %-13.2f %-11.2f", \
+             n, med, 100*(mx-mn)/mn, n/med/1e6, med/(n/P)*1e9, em/sig
+      # Descomposicion MEDIDA: util + desbalanceo + sincronizacion = 100 %
+      if (tx != "-" && tm != "-" && med > 0) {
+        util=100*tm/med; desb=100*(tx-tm)/med; sinc=100*(med-tx)/med
+        printf " %-8.2f %-9.2f %-8.2f\n", util, desb, sinc
+        ssinc += med-tx; nsinc++
+        if (nsinc==1 || med-tx < sincmin) sincmin = med-tx
+        if (nsinc==1 || med-tx > sincmax) sincmax = med-tx
+        sdesb += desb
+      } else printf " %-8s %-9s %-8s\n", "n/d", "n/d", "n/d"
       N[++k]=n; T[k]=med; sx+=n; sy+=med; sxx+=n*n; sxy+=n*med
       if (100*(mx-mn)/mn > 25) atip = atip sprintf("    N=%d: dispersion %.0f%% (min %.6f, max %.6f)\n", n, 100*(mx-mn)/mn, mn, mx) }
     END{ b=(k*sxy-sx*sy)/(k*sxx-sx*sx); a=(sy-b*sx)/k; my=sy/k
@@ -469,10 +580,29 @@ for prog_var in "$PROG_DART double" "$PROG_NEED sin"; do
          printf "    a = %.1f us   coste FIJO por ejecucion (barrera + MPI_Reduce), independiente de N\n", a*1e6
          printf "    b = %.3f ns/muestra agregada  =  %.2f ns/muestra y proceso\n", b*1e9, b*1e9*P
          printf "    R^2 = %.6f   %s\n", 1-ss/tt, (1-ss/tt>0.999 ? "=> coste O(N) confirmado y carga bien balanceada" : "=> revisar: hay no linealidad o ruido")
+         if (nsinc > 0) {
+           printf "\n  VALIDACION INDEPENDIENTE del coste fijo:\n"
+           printf "    El ajuste lo INFIERE de la pendiente: a = %.1f us.\n", a*1e6
+           printf "    La instrumentacion lo MIDE como t - t_max (barrera + reducciones):\n"
+           printf "      media %.1f us sobre %d tamanos, rango %.1f a %.1f us.\n", \
+                  1e6*ssinc/nsinc, nsinc, 1e6*sincmin, 1e6*sincmax
+           r = (ssinc/nsinc) / a
+           if (r > 0.5 && r < 2.0)
+             printf "    Coinciden en el mismo orden (medido/ajustado = %.2f): el modelo\n    T = a + b*N queda confirmado por una medida independiente.\n", r
+           else
+             printf "    NO coinciden (medido/ajustado = %.2f). El coste fijo del ajuste\n    recoge algo mas que barrera y reduccion: no lo llames solo asi.\n", r
+           printf "    Desbalanceo medio en este barrido: %.2f %% del tiempo.\n", sdesb/nsinc
+         } else
+           printf "\n  (binario sin instrumentar: sin descomposicion medida; recompila para tenerla)\n"
          printf "\n  Fraccion del tiempo que se come el coste fijo (a/T):\n"
          for(i=1;i<=k;i++) printf "    N=%-11d %6.2f %%\n", N[i], 100*a/T[i]
-         printf "  => El coste fijo solo importa a N pequeno. Es la causa principal\n"
-         printf "     de la perdida de eficiencia, y penaliza MAS al algoritmo mas rapido.\n"
+         printf "  => El coste fijo solo importa a N pequeno: %.2f %% del tiempo a\n", 100*a/T[1]
+         printf "     N=%d y solo %.2f %% a N=%d, y penaliza MAS al algoritmo mas\n", N[1], 100*a/T[k], N[k]
+         printf "     rapido. OJO: esta conclusion vale DENTRO de esta seccion (P=4\n"
+         printf "     fijo, N variable). NO es la causa de la perdida de eficiencia\n"
+         printf "     de la seccion 4, donde N es grande y a/T es despreciable: alli\n"
+         printf "     la seccion 4 la descompone con numeros medidos.\n"
+         printf "%.12f\n", a > af
          if (atip != "") {
            printf "\n  VALORES ATIPICOS (dispersion > 25%%), reportalos en el documento:\n%s", atip
            printf "  Causa probable: creditos de CPU agotados o steal time del hipervisor.\n"
@@ -484,7 +614,7 @@ done
 sub 'Comparacion entre algoritmos a igual N y P=4'
 paste "$TRABAJO/fit.$PROG_DART" "$TRABAJO/fit.$PROG_NEED" | awk '
 BEGIN{ printf "%-12s %-13s %-13s %-12s\n", "N","dartboard(s)","needles(s)","needles/dart" }
-{ printf "%-12d %-13.6f %-13.6f %-12.2f\n", $1, $2, $7, $7/$2; r=$7/$2 }
+{ printf "%-12d %-13.6f %-13.6f %-12.2f\n", $1, $2, $9, $9/$2; r=$9/$2 }
 END{ pi=atan2(0,-1); k=(pi*sqrt(pi-1))/sqrt(4*pi-pi*pi); k=k*k
      printf "\n  Needles tarda %.2f veces lo que Dartboard para igual N y P.\n", r
      printf "  Y necesita %.2f veces MAS muestras para la misma desviacion\n", k
@@ -513,40 +643,119 @@ for prog_var in "$PROG_DART double $N_DART" "$PROG_NEED sin $N_NEED"; do
     printf '\n%-4s %-6s %-16s %-15s %-13s\n' P REP. PI ERROR 'TIEMPO(s)'
     for P in $PLIST; do
         medir "$PROG" "$VAR" 1000000 "$P" 1 >/dev/null 2>&1 || true   # calentamiento
-        TS=()
+        TS=(); XS=(); NS=(); MS=()
         for REP in $(seq 1 "$REPS_P"); do
-            read -r PI ERR T <<< "$(medir "$PROG" "$VAR" "$N" "$P" "$SEMILLA_BASE")"
+            read -r PI ERR T TMAX TMIN TMED <<< "$(medir "$PROG" "$VAR" "$N" "$P" "$SEMILLA_BASE")"
             printf '%-4s %-6s %-16s %-15s %-13s\n' "$P" "$REP" "${PI//./,}" "${ERR//./,}" "${T//./,}"
             TS+=("$T")
+            [[ "$TMAX" != - ]] && XS+=("$TMAX")
+            [[ "$TMIN" != - ]] && NS+=("$TMIN")
+            [[ "$TMED" != - ]] && MS+=("$TMED")
         done
         MED=$(mediana "${TS[@]}")
         MIN=$(printf '%s\n' "${TS[@]}" | sort -g | head -1)
         MAX=$(printf '%s\n' "${TS[@]}" | sort -g | tail -1)
-        printf '%s %s %s %s\n' "$P" "$MED" "$MIN" "$MAX" >> "$TRABAJO/esc.$PROG"
+        IDXMAX=$(printf '%s\n' "${TS[@]}" | awk -v m="$MAX" '$1==m{print NR; exit}')
+        MEDX='-'; MEDN='-'; MEDM='-'
+        (( ${#XS[@]} )) && MEDX=$(mediana "${XS[@]}")
+        (( ${#NS[@]} )) && MEDN=$(mediana "${NS[@]}")
+        (( ${#MS[@]} )) && MEDM=$(mediana "${MS[@]}")
+        printf '%s %s %s %s %s %s %s %s\n' "$P" "$MED" "$MIN" "$MAX" "${IDXMAX:-0}" \
+            "$MEDX" "$MEDN" "$MEDM" >> "$TRABAJO/esc.$PROG"
         echo '------------------------------------------------'
     done
 
     sub "Speedup y eficiencia: $PROG  (N = $N)"
-    awk -v n="$N" -v nn="$NNODOS" '
-    { P[++k]=$1; T[k]=$2; if ($1==1) base=$2 }
+    awk -v n="$N" -v nn="$NNODOS" -v reps="$REPS_P" \
+        -v acoste="$(cat "$TRABAJO/a.$PROG" 2>/dev/null || echo '')" '
+    { P[++k]=$1; T[k]=$2; MN[k]=$3; MX[k]=$4; IMX[k]=$5
+      TX[k]=$6; TN[k]=$7; TM[k]=$8
+      if ($6 != "-" && $8 != "-") inst=1
+      if ($1==1) base=$2 }
     END{
       if (base=="") { base=T[1]; bp=P[1] } else bp=1
-      printf "%-4s %-12s %-10s %-9s %-11s %-12s\n", "P","MEDIANA(s)","SPEEDUP","IDEAL","EFIC.(%)","Mmues/s"
+      printf "%-4s %-12s %-10s %-10s %-9s %-11s %-12s %-14s\n", \
+             "P","MEDIANA(s)","DISPERS.%","SPEEDUP","IDEAL","EFIC.(%)","Mmues/s","Mmues/s/rango"
       for(i=1;i<=k;i++){
         s=base/T[i]*bp; e=100*s/P[i]*bp
-        printf "%-4d %-12.6f %-10.3f %-9.1f %-11.1f %-12.1f%s\n", P[i], T[i], s, P[i]/bp, e, n/T[i]/1e6, (P[i]>nn?"   (SMT)":"")
-        last_s=s; last_e=e; last_p=P[i]
+        disp=100*(MX[i]-MN[i])/T[i]
+        printf "%-4d %-12.6f %-10.1f %-10.3f %-9.1f %-11.1f %-12.1f %-14.2f%s\n", \
+               P[i], T[i], disp, s, P[i]/bp, e, n/T[i]/1e6, n/T[i]/1e6/P[i], \
+               (P[i]+0>nn+0?"   (SMT)":"")
+        last_s=s; last_e=e; last_p=P[i]; last_i=i
+        porrango[i]=n/T[i]/1e6/P[i]
+        if (disp > 25) atip = atip sprintf("    P=%d: dispersion %.0f%% (min %.6f, max %.6f, el lento fue la rep. %d de %d)\n", P[i], disp, MN[i], MX[i], IMX[i], reps)
       }
+
+      # ---- Descomposicion MEDIDA del tiempo, por configuracion ----
+      if (inst) {
+        printf "\n  Descomposicion MEDIDA del tiempo (medianas de t_max, t_min y t_med\n"
+        printf "  por rango; util + desbalanceo + sincronizacion = 100 %%):\n"
+        printf "  %-4s %-11s %-11s %-11s %-9s %-10s %-9s %-11s\n", \
+               "P","t_med(s)","t_max(s)","t_min(s)","UTIL.%","DESBAL.%","SINCR.%","DISP.RANGOS%"
+        for(i=1;i<=k;i++){
+          if (TX[i]=="-" || TM[i]=="-") { printf "  %-4d %s\n", P[i], "(sin datos)"; continue }
+          printf "  %-4d %-11.6f %-11.6f %-11.6f %-9.2f %-10.2f %-9.2f %-11.2f\n", \
+                 P[i], TM[i], TX[i], TN[i], 100*TM[i]/T[i], \
+                 100*(TX[i]-TM[i])/T[i], 100*(T[i]-TX[i])/T[i], \
+                 (TX[i]>0 ? 100*(TX[i]-TN[i])/TX[i] : 0)
+        }
+      }
+
       printf "\n  Linea base: MEDIANA de MPI con P=%d  =>  SPEEDUP RELATIVO.\n", bp
       printf "  Mejor punto medido: P=%d, S=%.3f de %.0f ideal, E=%.1f%%.\n", last_p, last_s, last_p/bp, last_e
+
+      # ---- De donde sale el sobrecoste, con numeros ----
+      j=last_i
+      printf "\n  DE DONDE SALE EL SOBRECOSTE en el mejor punto (P=%d):\n", last_p
+      if (inst && TX[j]!="-" && TM[j]!="-" && base>0) {
+        # 1/E = w + d + s, con w el trabajo por rango (1 = ideal), d el
+        # desbalanceo y s la sincronizacion, todos normalizados a T(P=1).
+        w = P[j]*TM[j]/base
+        d = P[j]*(TX[j]-TM[j])/base
+        sy= P[j]*(T[j]-TX[j])/base
+        printf "    1/E = w + d + s = %.4f   (E = %.1f %%)\n", w+d+sy, 100/(w+d+sy)
+        printf "    Sobrecoste total sobre el ideal : %6.2f %%\n", 100*(w+d+sy-1)
+        printf "      por trabajo por rango (w-1)   : %6.2f %%  cada rango va mas lento que el rango solo\n", 100*(w-1)
+        printf "      por desbalanceo (d)           : %6.2f %%  espera por el rango mas lento\n", 100*d
+        printf "      por sincronizacion (s)        : %6.2f %%  barrera inicial + reducciones\n", 100*sy
+        printf "    Los tres suman el total por construccion. Esto esta MEDIDO con\n"
+        printf "    MPI_MAX/MPI_MIN/MPI_SUM por rango, no inferido por eliminacion.\n"
+        if (100*(w-1) > 100*d && 100*(w-1) > 100*sy)
+          printf "    DOMINA el trabajo por rango: no es espera ni comunicacion, los\n    rangos mismos van mas lentos. Mira CPU, kernel y creditos por nodo.\n"
+        else if (100*d >= 100*sy)
+          printf "    DOMINA el desbalanceo: T es el MAXIMO entre rangos y el maximo de\n    P tiempos ruidosos crece con P. Reparto ponderado como trabajo futuro.\n"
+        else
+          printf "    DOMINA la sincronizacion: sube N para diluirla, o reduce el numero\n    de colectivas.\n"
+        if (acoste != "")
+          printf "    Contraste: el ajuste de S.3 inferia a = %.1f us; aqui la\n    sincronizacion medida es %.1f us.\n", acoste*1e6, 1e6*(T[j]-TX[j])
+      } else {
+        perdida = 100*(base>0 ? (P[j]*T[j]/base - 1) : 0)
+        printf "    Sobrecoste total sobre el ideal: %.2f %%\n", perdida
+        printf "    SIN DESCOMPOSICION: el binario de este nodo no esta instrumentado\n"
+        printf "    (7 campos en vez de 10). Recompila los fuentes actuales y repartelos\n"
+        printf "    a los %d nodos para separar trabajo, desbalanceo y sincronizacion.\n", nn
+        printf "    El rendimiento POR RANGO cae de %.2f a %.2f Mmues/s (-%.1f %%)\n", porrango[1], porrango[k], 100*(porrango[1]-porrango[k])/porrango[1]
+      }
+
+      if (atip != "") {
+        printf "\n  VALORES ATIPICOS (dispersion > 25%%), reportalos en el documento:\n%s", atip
+        printf "  Causa probable: creditos de CPU t3 o steal time del hipervisor.\n"
+        printf "  Si el lento es la rep. 1, el calentamiento no basto. Si es otra, es\n"
+        printf "  ruido del hipervisor. La MEDIANA los absorbe, pero hay que decirlo.\n"
+      } else printf "\n  Sin valores atipicos: toda dispersion por debajo del 25%%.\n"
+
       if (last_e >= 90)
-        printf "  INTERPRETACION: eficiencia >= 90%%. El problema es vergonzosamente\n  paralelo, la comunicacion es O(1) bytes y a N grande es despreciable.\n"
+        printf "\n  INTERPRETACION: eficiencia >= 90%%. El problema es vergonzosamente\n  paralelo, la comunicacion es O(1) bytes y a N grande es despreciable.\n"
       else if (last_e >= 70)
-        printf "  INTERPRETACION: eficiencia %.0f%%: hay perdida apreciable. Causas por\n  orden de probabilidad: (1) nodos heterogeneos o creditos de CPU agotados\n  en UN nodo (T es el MAXIMO entre rangos), (2) steal time del hipervisor,\n  (3) head ejecuta mpirun ademas del rango 0, (4) coste fijo si N es bajo.\n", last_e
+        printf "\n  INTERPRETACION: eficiencia %.0f%%: hay perdida apreciable. Mira la\n  descomposicion de arriba para saber si es trabajo, espera o comunicacion.\n", last_e
       else
-        printf "  INTERPRETACION: eficiencia %.0f%%, muy baja para un problema sin\n  comunicacion. Sospecha fuerte de un nodo degradado: compara la seccion 1\n  (modelo de CPU y steal time por nodo) y sube N para diluir el coste fijo.\n", last_e
+        printf "\n  INTERPRETACION: eficiencia %.0f%%, muy baja para un problema sin\n  comunicacion. Sospecha fuerte de un nodo degradado: compara la seccion 1\n  (modelo de CPU y steal time por nodo) y sube N para diluir el coste fijo.\n", last_e
+      if (100 - last_e <= 0.5)
+        printf "  Eficiencia en el ruido: NO escribas 100.2%% ni hables de speedup\n  superlineal; escribe \"100 %% dentro del error de medicion\".\n"
       printf "  Nota: al cambiar P cambia el conjunto de muestras (saltos 2^128 por\n  rango), por eso pi varia entre filas. El TIEMPO es lo comparable.\n"
-    }' "$TRABAJO/esc.$PROG"
+    }
+    ' "$TRABAJO/esc.$PROG"
 done
 fi
 
@@ -554,8 +763,11 @@ titulo 'INFORME FINALIZADO'
 echo 'Que llevar al documento PDF:'
 echo '  S.1  mapa de procesos, hashes y homogeneidad -> infraestructura'
 echo '  S.2  reparto, determinismo y 0 cruces        -> correccion y robustez'
-echo '  S.3  T vs N, a, b, R^2, a/T                  -> causa del desempeno'
+echo '  S.3  T vs N, a, b, R^2, a/T                  -> coste fijo frente a N'
+echo '       y la validacion del ajuste contra la sincronizacion medida'
 echo '  S.4  S(P) con la recta ideal, E(P)           -> aceleracion y eficiencia'
+echo '       y el reparto del sobrecoste en trabajo, desbalanceo y sincronizacion'
+echo '       (eso ultimo es la respuesta al punto 4 del reto: la CAUSA, medida)'
 echo
 echo 'Las dos figuras imprescindibles: T vs N, y S(P) con la diagonal S=P.'
 echo 'Etiquetalas con algoritmo, variante, N, P, nodos y estadistico.'
